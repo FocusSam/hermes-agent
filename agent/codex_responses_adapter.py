@@ -162,7 +162,7 @@ def _summarize_user_message_for_log(content: Any, *, sep: str = " ") -> str:
                 text = part.get("text")
                 if isinstance(text, str) and text:
                     text_bits.append(text)
-            elif ptype in {"image_url", "input_image"}:
+            elif ptype in {"image", "image_url", "input_image"}:
                 image_count += 1
         summary = sep.join(text_bits).strip()
         if image_count:
@@ -307,6 +307,7 @@ def _chat_messages_to_responses_input(
     messages: List[Dict[str, Any]],
     *,
     is_xai_responses: bool = False,
+    is_codex_backend: bool = False,
     replay_encrypted_reasoning: bool = True,
     current_issuer_kind: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
@@ -322,6 +323,13 @@ def _chat_messages_to_responses_input(
     integration).  We now replay encrypted reasoning on every Responses
     transport (xAI, native Codex, custom relays) and let xAI tell us
     explicitly if a specific surface ever rejects a payload.
+
+    ``is_codex_backend`` enables a ChatGPT-account Codex compatibility
+    guard: that backend rejects multimodal ``function_call_output.output``
+    arrays containing ``input_image`` with HTTP 400 ``Unsupported content
+    type``.  For that endpoint only, multimodal tool results are flattened to
+    a text summary while the generic Responses/xAI path preserves structured
+    image output.
 
     ``replay_encrypted_reasoning`` is the per-session kill switch.  Some
     OpenAI-compatible relays accept the request but later reject the
@@ -553,13 +561,20 @@ def _chat_messages_to_responses_input(
             tool_content = msg.get("content")
             output_value: Any
             if isinstance(tool_content, list):
-                converted = _chat_content_to_responses_parts(
-                    tool_content, role="user",
-                )
-                if converted:
-                    output_value = converted
+                if is_codex_backend:
+                    output_value = _summarize_user_message_for_log(
+                        tool_content, sep="\n",
+                    )
+                    if not output_value:
+                        output_value = "[non-text tool output omitted]"
                 else:
-                    output_value = ""
+                    converted = _chat_content_to_responses_parts(
+                        tool_content, role="user",
+                    )
+                    if converted:
+                        output_value = converted
+                    else:
+                        output_value = ""
             else:
                 output_value = str(tool_content or "")
 

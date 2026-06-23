@@ -715,7 +715,10 @@ class _CodexCompletionsAdapter:
             else:
                 replay_messages.append(msg)
 
-        input_items = _chat_messages_to_responses_input(replay_messages)
+        input_items = _chat_messages_to_responses_input(
+            replay_messages,
+            is_codex_backend=True,
+        )
 
         resp_kwargs: Dict[str, Any] = {
             "model": model,

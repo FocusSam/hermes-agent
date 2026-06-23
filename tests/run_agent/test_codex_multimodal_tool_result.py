@@ -62,6 +62,18 @@ class TestMultimodalToolResultConversion:
         assert "input_text" in types
         assert "input_image" in types
 
+    def test_codex_backend_flattens_multimodal_tool_output_to_text(self):
+        items = _chat_messages_to_responses_input(
+            _build_messages_with_multimodal_tool_result(),
+            is_codex_backend=True,
+        )
+        out = next(it for it in items if it.get("type") == "function_call_output")
+
+        assert isinstance(out["output"], str)
+        assert "Image loaded." in out["output"]
+        assert "[1 image]" in out["output"]
+        assert "input_image" not in out["output"]
+
     def test_input_image_preserves_data_url(self):
         items = _chat_messages_to_responses_input(
             _build_messages_with_multimodal_tool_result()
