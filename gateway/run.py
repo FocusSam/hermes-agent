@@ -8850,6 +8850,7 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
             _platform_name, source.user_name or source.user_id or "unknown",
             source.chat_id or "unknown", _msg_preview, _reply_id, _reply_txt,
         )
+        _history_input_text = event.text or ""
 
         # Get or create session
         # Topic-mode DMs: rewrite a stale/foreign thread_id to the user's
@@ -9572,6 +9573,9 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
             run_generation,
         )
 
+        _history_output_text: Optional[str] = None
+        _history_status: Optional[str] = None
+        _history_error_message: Optional[str] = None
         try:
             # Emit agent:start hook
             hook_ctx = {
@@ -10022,6 +10026,15 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
                 )
                 response = ""
 
+            if agent_failed_early:
+                _history_status = "failed"
+                _history_error_message = str(
+                    agent_result.get("error") or response or "Agent failed"
+                )[:300]
+            else:
+                _history_status = "succeeded"
+                _history_output_text = response
+
             # Auto voice reply: send TTS audio before the text response
             _already_sent = bool(agent_result.get("already_sent"))
             if self._should_send_voice_reply(event, response, agent_messages, already_sent=_already_sent):
@@ -10119,6 +10132,9 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
                 logger.debug("Failed to persist inbound user message after agent exception", exc_info=True)
             error_type = type(e).__name__
             error_detail = str(e)[:300] if str(e) else "no details available"
+            _history_output_text = None
+            _history_status = "failed"
+            _history_error_message = f"{error_type}: {error_detail}"[:300]
             status_hint = ""
             status_code = getattr(e, "status_code", None)
             _hist_len = len(history) if 'history' in locals() else 0
@@ -10168,8 +10184,53 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
                 "Try again or use /reset to start a fresh session."
             )
         finally:
-            # Restore session context variables to their pre-handler state
-            self._clear_session_env(_session_env_tokens)
+            try:
+                if _history_status is not None:
+                    await self._record_ai_office_history_after_turn(
+                        event,
+                        input_text=_history_input_text,
+                        output_text=_history_output_text,
+                        status=_history_status,
+                        error_message=_history_error_message,
+                    )
+            finally:
+                # Restore session context variables to their pre-handler state
+                self._clear_session_env(_session_env_tokens)
+
+    async def _record_ai_office_history_after_turn(
+        self,
+        event: MessageEvent,
+        *,
+        input_text: str,
+        output_text: Optional[str],
+        status: str,
+        error_message: Optional[str],
+    ) -> None:
+        async def _record() -> None:
+            try:
+                from gateway.ai_office_history import record_telegram_task_run
+
+                await asyncio.to_thread(
+                    record_telegram_task_run,
+                    event,
+                    input_text=input_text,
+                    output_text=output_text,
+                    status=status,
+                    error_message=error_message,
+                )
+            except Exception as exc:
+                logger.debug("AI Office history hook failed: %s", type(exc).__name__)
+
+        try:
+            task = asyncio.create_task(_record())
+            background_tasks = getattr(self, "_background_tasks", None)
+            if background_tasks is None:
+                background_tasks = set()
+                self._background_tasks = background_tasks
+            background_tasks.add(task)
+            task.add_done_callback(background_tasks.discard)
+        except Exception as exc:
+            logger.debug("AI Office history hook scheduling failed: %s", type(exc).__name__)
 
     def _format_session_info(self) -> str:
         """Resolve current model config and return a formatted info block.
